@@ -24,13 +24,7 @@ export default defineConfig({
           { src: "/icons/obsidian-mark-maskable-512.png", sizes: "512x512", type: "image/png", purpose: "maskable" }
         ]
       },
-      workbox: {
-        runtimeCaching: [{
-          urlPattern: ({ url }) => url.pathname.startsWith("/api/"),
-          handler: "NetworkFirst",
-          options: { cacheName: "lightweight-api", networkTimeoutSeconds: 5 }
-        }]
-      }
+      workbox: { runtimeCaching: [] }
     })
   ],
   server: {

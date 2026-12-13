@@ -526,3 +526,14 @@ input, select { height: 38px; padding: 0 11px; } textarea { min-height: 72px; pa
   /* Toast arriba en móvil para no tapar la bottom nav */
   .toast { right: 16px; bottom: 80px; }
 }
+.auth-page { min-height: 100dvh; display: grid; place-items: center; padding: 24px; background: #09090b; color: #e4e4e7; }
+.auth-card { width: min(100%, 390px); display: grid; gap: 16px; padding: 28px; background: #121216; border: 1px solid #30303a; border-radius: 12px; }
+.auth-card h1 { margin: 8px 0 0; font-size: 24px; }
+.auth-card p, .auth-card small { margin: 0; color: #a1a1aa; font-size: 13px; }
+.auth-card label { display: grid; gap: 7px; color: #d4d4d8; font-size: 12px; }
+.auth-card input { width: 100%; padding: 10px 12px; border: 1px solid #3f3f46; border-radius: 6px; background: #1b1b22; color: #fafafa; font-size: 15px; }
+.auth-card .button { justify-content: center; }
+.auth-card .text-button { justify-content: center; }
+.auth-error { color: #fecaca; font-size: 12px; }
+.account-bar { display: flex; justify-content: flex-end; align-items: center; gap: 12px; padding: 10px 20px; color: #a1a1aa; font-size: 12px; }
+.account-bar button { border: 0; background: transparent; color: #c4b5fd; cursor: pointer; }

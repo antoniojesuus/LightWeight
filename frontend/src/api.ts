@@ -5,12 +5,13 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   try {
     response = await fetch(path, {
       ...init,
-      headers: { "Content-Type": "application/json", ...init.headers }
+      headers: { "Content-Type": "application/json", "X-Lightweight-Request": "1", ...init.headers }
     });
   } catch {
     throw new Error("No se pudo conectar con la API. Comprueba que el servidor local está en marcha.");
   }
   if (!response.ok) {
+    if (response.status === 401 && !path.startsWith("/api/auth/")) window.dispatchEvent(new Event("lightweight:unauthorized"));
     let detail = response.statusText;
     try { detail = (await response.json()).detail || detail; } catch { /* response is not JSON */ }
     throw new Error(detail);
@@ -19,6 +20,10 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 }
 
 export const api = {
+  me: () => request<{ id: number; email: string }>("/api/auth/me"),
+  register: (email: string, password: string) => request<{ id: number; email: string }>("/api/auth/register", { method: "POST", body: JSON.stringify({ email, password }) }),
+  login: (email: string, password: string) => request<{ id: number; email: string }>("/api/auth/login", { method: "POST", body: JSON.stringify({ email, password }) }),
+  logout: () => request<void>("/api/auth/logout", { method: "POST" }),
   pbGroups: () => request<PbGroup[]>("/api/pb-groups"),
   createPbGroup: (name: string, emoji: string) => request<PbGroup>("/api/pb-groups", {
     method: "POST", body: JSON.stringify({ name, emoji })

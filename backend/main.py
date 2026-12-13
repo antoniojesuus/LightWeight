@@ -8,18 +8,31 @@ Arranque local:
 import os
 from datetime import datetime
 
-from fastapi import Depends, FastAPI, HTTPException
-from fastapi.middleware.cors import CORSMiddleware
+from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy.orm import Session, joinedload
+from sqlalchemy.exc import IntegrityError
 
 from .database import Base, engine, get_db
 from . import models
 from . import schemas
+from .auth import COOKIE, Credentials, current_user, get_user_db, password_hash, password_matches, sign_in, token_hash
 
 from sqlalchemy import func, inspect, text
 
+def migrate_owner_columns():
+    """Keep old rows unassigned until explicitly claimed by the local owner."""
+    tables = ("pb_groups", "exercise_pb_groups", "exercises", "routines",
+              "routine_exercises", "workout_sessions", "session_exercises", "set_logs")
+    inspector = inspect(engine)
+    with engine.begin() as conn:
+        for table in tables:
+            if inspector.has_table(table) and "user_id" not in {c["name"] for c in inspector.get_columns(table)}:
+                conn.execute(text(f"ALTER TABLE {table} ADD COLUMN user_id INTEGER"))
+
+
+migrate_owner_columns()
 db_inspector = inspect(engine)
 pb_groups_table_existed = db_inspector.has_table("pb_groups")
 legacy_pb_group_column_existed = db_inspector.has_table("exercises") and any(
@@ -30,6 +43,55 @@ pb_membership_order_column_existed = db_inspector.has_table("exercise_pb_groups"
     for column in db_inspector.get_columns("exercise_pb_groups")
 )
 Base.metadata.create_all(bind=engine)
+
+
+def remove_old_global_name_constraints():
+    """Old single-user databases made names globally unique."""
+    if engine.dialect.name == "sqlite":
+        import re
+        raw = engine.raw_connection()
+        try:
+            raw.execute("PRAGMA foreign_keys=OFF")
+            for table in ("pb_groups", "exercises"):
+                row = raw.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone()
+                if row and re.search(r"\bUNIQUE\s*\(\s*name\s*\)|\bname\s+[^,\n]+?\s+UNIQUE\b", row[0], re.I):
+                    raw.execute("BEGIN")
+                    original = row[0]
+                    replacement = re.sub(r",\s*UNIQUE\s*\(\s*name\s*\)", "", original, flags=re.I)
+                    replacement = re.sub(r"(\bname\s+[^,\n]+?)\s+UNIQUE\b", r"\1", replacement, flags=re.I)
+                    replacement = re.sub(r"CREATE TABLE\s+\"?" + table + r"\"?", "CREATE TABLE _new_" + table, replacement, count=1, flags=re.I)
+                    raw.execute(replacement)
+                    raw.execute(f"INSERT INTO _new_{table} SELECT * FROM {table}")
+                    raw.execute(f"DROP TABLE {table}")
+                    raw.execute(f"ALTER TABLE _new_{table} RENAME TO {table}")
+                    raw.commit()
+                for index in raw.execute(f"PRAGMA index_list({table})").fetchall():
+                    name, unique = index[1], index[2]
+                    columns = [item[2] for item in raw.execute(f'PRAGMA index_info("{name}")').fetchall()]
+                    if unique and columns == ["name"] and not name.startswith("sqlite_autoindex"):
+                        raw.execute(f'DROP INDEX "{name}"')
+            for table in ("pb_groups", "exercises"):
+                raw.execute(f"CREATE UNIQUE INDEX IF NOT EXISTS uq_{table}_user_name ON {table}(user_id, name)")
+            raw.commit()
+        finally:
+            raw.execute("PRAGMA foreign_keys=ON")
+            raw.close()
+    elif engine.dialect.name == "postgresql":
+        with engine.begin() as conn:
+            for table in ("pb_groups", "exercises"):
+                for constraint in inspect(conn).get_unique_constraints(table):
+                    if constraint["column_names"] == ["name"]:
+                        from sqlalchemy.schema import DropConstraint, UniqueConstraint
+                        metadata_table = models.Base.metadata.tables[table]
+                        old = UniqueConstraint(metadata_table.c.name, name=constraint["name"])
+                        conn.execute(DropConstraint(old))
+                for index in inspect(conn).get_indexes(table):
+                    if index.get("unique") and index["column_names"] == ["name"]:
+                        conn.execute(text(f'DROP INDEX IF EXISTS "{index["name"]}"'))
+                conn.execute(text(f"CREATE UNIQUE INDEX IF NOT EXISTS uq_{table}_user_name ON {table}(user_id, name)"))
+
+
+remove_old_global_name_constraints()
 
 
 def ensure_exercise_columns():
@@ -66,12 +128,70 @@ def ensure_exercise_pb_group_columns():
 ensure_exercise_pb_group_columns()
 
 app = FastAPI(title="LightWeight API", version="0.1.0")
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+
+
+@app.get("/api/health", include_in_schema=False)
+def health():
+    return {"ok": True}
+
+
+@app.middleware("http")
+async def require_same_origin_write(request: Request, call_next):
+    if request.url.path.startswith("/api/") and request.method not in ("GET", "HEAD", "OPTIONS"):
+        if request.headers.get("x-lightweight-request") != "1":
+            return Response(status_code=403, content="Request header required")
+    return await call_next(request)
+
+
+@app.post("/api/auth/register", status_code=201)
+def register(data: Credentials, response: Response, request: Request, db: Session = Depends(get_db)):
+    email = data.email.strip().lower()
+    if "@" not in email or email.startswith("@") or email.endswith("@"):
+        raise HTTPException(400, "Enter a valid email address")
+    if db.query(models.User).filter_by(email=email).first():
+        raise HTTPException(409, "Email already registered")
+    user = models.User(email=email, password_hash=password_hash(data.password))
+    db.add(user)
+    try:
+        db.flush()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, "Email already registered")
+    legacy_data_waiting = (
+        db.query(models.Exercise).filter(models.Exercise.user_id.is_(None)).first() is not None
+        or db.query(models.PbGroup).filter(models.PbGroup.user_id.is_(None)).first() is not None
+    )
+    sign_in(user, db, response, request)
+    db.info["user_id"] = user.id
+    if not legacy_data_waiting:
+        seed_exercises(db)
+        seed_pb_groups(db)
+    return {"id": user.id, "email": user.email}
+
+
+@app.post("/api/auth/login")
+def login(data: Credentials, response: Response, request: Request, db: Session = Depends(get_db)):
+    user = db.query(models.User).filter_by(email=data.email.strip().lower()).first()
+    if not user or not password_matches(data.password, user.password_hash):
+        raise HTTPException(401, "Invalid email or password")
+    sign_in(user, db, response, request)
+    return {"id": user.id, "email": user.email}
+
+
+@app.get("/api/auth/me")
+def me(user: models.User = Depends(current_user)):
+    return {"id": user.id, "email": user.email}
+
+
+@app.post("/api/auth/logout", status_code=204)
+def logout(response: Response, request: Request, db: Session = Depends(get_db)):
+    token = request.cookies.get(COOKIE)
+    if token:
+        db.query(models.LoginSession).filter_by(token_hash=token_hash(token)).delete()
+        db.commit()
+    result = Response(status_code=204)
+    result.delete_cookie(COOKIE, path="/")
+    return result
 
 # ---------- helpers ----------
 def epley_1rm(weight: float, reps: int) -> float:
@@ -175,7 +295,7 @@ DEFAULT_PB_GROUPS = [
 
 def seed_pb_groups(db: Session):
     """Create initial PB groups once and copy legacy visual grouping assignments."""
-    if pb_groups_table_existed or db.query(models.PbGroup).count() > 0:
+    if db.query(models.PbGroup).count() > 0:
         return
     configured = {name.casefold() for name, _ in DEFAULT_PB_GROUPS}
     for order, (name, emoji) in enumerate(DEFAULT_PB_GROUPS):
@@ -309,8 +429,6 @@ def normalize_pb_membership_order(db: Session):
 def on_startup():
     db = next(get_db())
     try:
-        seed_exercises(db)
-        seed_pb_groups(db)
         migrate_legacy_pb_memberships(db)
         normalize_pb_membership_order(db)
     finally:
@@ -319,12 +437,12 @@ def on_startup():
 
 # ---------- PB Groups ----------
 @app.get("/api/pb-groups", response_model=list[schemas.PbGroupOut])
-def list_pb_groups(db: Session = Depends(get_db)):
+def list_pb_groups(db: Session = Depends(get_user_db)):
     return db.query(models.PbGroup).order_by(models.PbGroup.display_order, models.PbGroup.id).all()
 
 
 @app.post("/api/pb-groups", response_model=schemas.PbGroupOut, status_code=201)
-def create_pb_group(data: schemas.PbGroupCreate, db: Session = Depends(get_db)):
+def create_pb_group(data: schemas.PbGroupCreate, db: Session = Depends(get_user_db)):
     name = data.name.strip()
     emoji = data.emoji.strip() or "💪"
     if not name:
@@ -342,7 +460,7 @@ def create_pb_group(data: schemas.PbGroupCreate, db: Session = Depends(get_db)):
 
 
 @app.patch("/api/pb-groups/{group_id}", response_model=schemas.PbGroupOut)
-def update_pb_group(group_id: int, data: schemas.PbGroupUpdate, db: Session = Depends(get_db)):
+def update_pb_group(group_id: int, data: schemas.PbGroupUpdate, db: Session = Depends(get_user_db)):
     group = db.get(models.PbGroup, group_id)
     if not group:
         raise HTTPException(404, "Grupo PB no encontrado")
@@ -366,7 +484,7 @@ def update_pb_group(group_id: int, data: schemas.PbGroupUpdate, db: Session = De
 
 
 @app.put("/api/pb-groups/reorder", response_model=list[schemas.PbGroupOut])
-def reorder_pb_groups(data: schemas.PbGroupReorder, db: Session = Depends(get_db)):
+def reorder_pb_groups(data: schemas.PbGroupReorder, db: Session = Depends(get_user_db)):
     groups = db.query(models.PbGroup).all()
     current_ids = {group.id for group in groups}
     if len(data.ids) != len(set(data.ids)) or set(data.ids) != current_ids:
@@ -382,7 +500,7 @@ def reorder_pb_groups(data: schemas.PbGroupReorder, db: Session = Depends(get_db
 def reorder_pb_group_exercises(
     group_id: int,
     data: schemas.PbGroupExerciseReorder,
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_user_db),
 ):
     if not db.get(models.PbGroup, group_id):
         raise HTTPException(404, "Grupo PB no encontrado")
@@ -407,12 +525,13 @@ def reorder_pb_group_exercises(
 
 
 @app.delete("/api/pb-groups/{group_id}", status_code=204)
-def delete_pb_group(group_id: int, db: Session = Depends(get_db)):
+def delete_pb_group(group_id: int, db: Session = Depends(get_user_db)):
     group = db.get(models.PbGroup, group_id)
     if not group:
         raise HTTPException(404, "Grupo PB no encontrado")
     db.query(models.ExercisePbGroup).filter(
-        models.ExercisePbGroup.pb_group_id == group_id
+        models.ExercisePbGroup.pb_group_id == group_id,
+        models.ExercisePbGroup.user_id == db.info["user_id"],
     ).delete(synchronize_session=False)
     db.delete(group)
     db.commit()
@@ -421,13 +540,13 @@ def delete_pb_group(group_id: int, db: Session = Depends(get_db)):
 
 # ---------- Exercises ----------
 @app.get("/api/exercises", response_model=list[schemas.ExerciseOut])
-def list_exercises(db: Session = Depends(get_db)):
+def list_exercises(db: Session = Depends(get_user_db)):
     exercises = db.query(models.Exercise).order_by(models.Exercise.name).all()
     return [exercise_out(exercise, db) for exercise in exercises]
 
 
 @app.post("/api/exercises", response_model=schemas.ExerciseOut, status_code=201)
-def create_exercise(data: schemas.ExerciseCreate, db: Session = Depends(get_db)):
+def create_exercise(data: schemas.ExerciseCreate, db: Session = Depends(get_user_db)):
     exists = db.query(models.Exercise).filter(models.Exercise.name.ilike(data.name.strip())).first()
     if exists:
         raise HTTPException(400, "Ya existe un ejercicio con ese nombre")
@@ -448,7 +567,7 @@ def create_exercise(data: schemas.ExerciseCreate, db: Session = Depends(get_db))
 
 
 @app.patch("/api/exercises/{exercise_id}", response_model=schemas.ExerciseOut)
-def update_exercise(exercise_id: int, data: schemas.ExerciseUpdate, db: Session = Depends(get_db)):
+def update_exercise(exercise_id: int, data: schemas.ExerciseUpdate, db: Session = Depends(get_user_db)):
     ex = db.get(models.Exercise, exercise_id)
     if not ex:
         raise HTTPException(404, "Ejercicio no encontrado")
@@ -480,7 +599,7 @@ def update_exercise(exercise_id: int, data: schemas.ExerciseUpdate, db: Session 
 
 
 @app.delete("/api/exercises/{exercise_id}", status_code=204)
-def delete_exercise(exercise_id: int, db: Session = Depends(get_db)):
+def delete_exercise(exercise_id: int, db: Session = Depends(get_user_db)):
     ex = db.get(models.Exercise, exercise_id)
     if not ex:
         raise HTTPException(404, "Ejercicio no encontrado")
@@ -492,7 +611,8 @@ def delete_exercise(exercise_id: int, db: Session = Depends(get_db)):
             "No se puede eliminar un ejercicio que ya aparece en rutinas o sesiones",
         )
     db.query(models.ExercisePbGroup).filter(
-        models.ExercisePbGroup.exercise_id == exercise_id
+        models.ExercisePbGroup.exercise_id == exercise_id,
+        models.ExercisePbGroup.user_id == db.info["user_id"],
     ).delete(synchronize_session=False)
     db.delete(ex)
     db.commit()
@@ -501,7 +621,7 @@ def delete_exercise(exercise_id: int, db: Session = Depends(get_db)):
 
 # ---------- Routines ----------
 @app.get("/api/routines", response_model=list[schemas.RoutineOut])
-def list_routines(db: Session = Depends(get_db)):
+def list_routines(db: Session = Depends(get_user_db)):
     routines = (
         db.query(models.Routine)
         .options(joinedload(models.Routine.exercises).joinedload(models.RoutineExercise.exercise))
@@ -512,7 +632,7 @@ def list_routines(db: Session = Depends(get_db)):
 
 
 @app.post("/api/routines", response_model=schemas.RoutineOut, status_code=201)
-def create_routine(data: schemas.RoutineCreate, db: Session = Depends(get_db)):
+def create_routine(data: schemas.RoutineCreate, db: Session = Depends(get_user_db)):
     r = models.Routine(name=data.name.strip(), description=data.description)
     db.add(r)
     db.commit()
@@ -521,7 +641,7 @@ def create_routine(data: schemas.RoutineCreate, db: Session = Depends(get_db)):
 
 
 @app.get("/api/routines/{routine_id}", response_model=schemas.RoutineOut)
-def get_routine(routine_id: int, db: Session = Depends(get_db)):
+def get_routine(routine_id: int, db: Session = Depends(get_user_db)):
     r = (
         db.query(models.Routine)
         .options(joinedload(models.Routine.exercises).joinedload(models.RoutineExercise.exercise))
@@ -534,7 +654,7 @@ def get_routine(routine_id: int, db: Session = Depends(get_db)):
 
 
 @app.patch("/api/routines/{routine_id}", response_model=schemas.RoutineOut)
-def update_routine(routine_id: int, data: schemas.RoutineUpdate, db: Session = Depends(get_db)):
+def update_routine(routine_id: int, data: schemas.RoutineUpdate, db: Session = Depends(get_user_db)):
     r = db.get(models.Routine, routine_id)
     if not r:
         raise HTTPException(404, "Rutina no encontrada")
@@ -547,18 +667,18 @@ def update_routine(routine_id: int, data: schemas.RoutineUpdate, db: Session = D
 
 
 @app.delete("/api/routines/{routine_id}", status_code=204)
-def delete_routine(routine_id: int, db: Session = Depends(get_db)):
+def delete_routine(routine_id: int, db: Session = Depends(get_user_db)):
     r = db.get(models.Routine, routine_id)
     if not r:
         raise HTTPException(404, "Rutina no encontrada")
-    db.query(models.WorkoutSession).filter(models.WorkoutSession.routine_id == routine_id).update({"routine_id": None})
+    db.query(models.WorkoutSession).filter(models.WorkoutSession.routine_id == routine_id, models.WorkoutSession.user_id == db.info["user_id"]).update({"routine_id": None})
     db.delete(r)
     db.commit()
     return None
 
 
 @app.post("/api/routines/{routine_id}/exercises", response_model=schemas.RoutineOut)
-def add_exercise_to_routine(routine_id: int, data: schemas.RoutineExerciseCreate, db: Session = Depends(get_db)):
+def add_exercise_to_routine(routine_id: int, data: schemas.RoutineExerciseCreate, db: Session = Depends(get_user_db)):
     r = db.get(models.Routine, routine_id)
     if not r:
         raise HTTPException(404, "Rutina no encontrada")
@@ -582,7 +702,7 @@ def add_exercise_to_routine(routine_id: int, data: schemas.RoutineExerciseCreate
 
 @app.patch("/api/routines/{routine_id}/exercises/{link_id}", response_model=schemas.RoutineOut)
 def update_routine_exercise(
-    routine_id: int, link_id: int, data: schemas.RoutineExerciseUpdate, db: Session = Depends(get_db)
+    routine_id: int, link_id: int, data: schemas.RoutineExerciseUpdate, db: Session = Depends(get_user_db)
 ):
     link = (
         db.query(models.RoutineExercise)
@@ -606,7 +726,7 @@ def update_routine_exercise(
 
 
 @app.delete("/api/routines/{routine_id}/exercises/{link_id}", response_model=schemas.RoutineOut)
-def remove_exercise_from_routine(routine_id: int, link_id: int, db: Session = Depends(get_db)):
+def remove_exercise_from_routine(routine_id: int, link_id: int, db: Session = Depends(get_user_db)):
     link = (
         db.query(models.RoutineExercise)
         .filter(models.RoutineExercise.id == link_id, models.RoutineExercise.routine_id == routine_id)
@@ -638,7 +758,7 @@ def _load_session(session_id: int, db: Session) -> models.WorkoutSession:
 
 
 @app.get("/api/sessions", response_model=list[schemas.SessionOut])
-def list_sessions(limit: int = 20, db: Session = Depends(get_db)):
+def list_sessions(limit: int = 20, db: Session = Depends(get_user_db)):
     sessions = (
         db.query(models.WorkoutSession)
         .options(
@@ -654,7 +774,7 @@ def list_sessions(limit: int = 20, db: Session = Depends(get_db)):
 
 
 @app.post("/api/sessions", response_model=schemas.SessionOut, status_code=201)
-def create_session(data: schemas.SessionCreate, db: Session = Depends(get_db)):
+def create_session(data: schemas.SessionCreate, db: Session = Depends(get_user_db)):
     """Crea sesión vacía o clonando una rutina (copia ejercicios como SessionExercise)."""
     routine = None
     if data.routine_id:
@@ -684,12 +804,12 @@ def create_session(data: schemas.SessionCreate, db: Session = Depends(get_db)):
 
 
 @app.get("/api/sessions/{session_id}", response_model=schemas.SessionOut)
-def get_session(session_id: int, db: Session = Depends(get_db)):
+def get_session(session_id: int, db: Session = Depends(get_user_db)):
     return session_out(_load_session(session_id, db))
 
 
 @app.patch("/api/sessions/{session_id}", response_model=schemas.SessionOut)
-def update_session(session_id: int, data: schemas.SessionUpdate, db: Session = Depends(get_db)):
+def update_session(session_id: int, data: schemas.SessionUpdate, db: Session = Depends(get_user_db)):
     sess = db.get(models.WorkoutSession, session_id)
     if not sess:
         raise HTTPException(404, "Sesión no encontrada")
@@ -702,7 +822,7 @@ def update_session(session_id: int, data: schemas.SessionUpdate, db: Session = D
 
 
 @app.delete("/api/sessions/{session_id}", status_code=204)
-def delete_session(session_id: int, db: Session = Depends(get_db)):
+def delete_session(session_id: int, db: Session = Depends(get_user_db)):
     sess = db.get(models.WorkoutSession, session_id)
     if not sess:
         raise HTTPException(404, "Sesión no encontrada")
@@ -713,7 +833,7 @@ def delete_session(session_id: int, db: Session = Depends(get_db)):
 
 # Añadir / quitar ejercicios sobre la marcha
 @app.post("/api/sessions/{session_id}/exercises", response_model=schemas.SessionOut)
-def add_exercise_to_session(session_id: int, data: schemas.SessionExerciseCreate, db: Session = Depends(get_db)):
+def add_exercise_to_session(session_id: int, data: schemas.SessionExerciseCreate, db: Session = Depends(get_user_db)):
     sess = db.get(models.WorkoutSession, session_id)
     if not sess:
         raise HTTPException(404, "Sesión no encontrada")
@@ -730,7 +850,7 @@ def add_exercise_to_session(session_id: int, data: schemas.SessionExerciseCreate
 
 
 @app.patch("/api/session-exercises/{link_id}")
-def update_session_exercise(link_id: int, data: schemas.SessionExerciseUpdate, db: Session = Depends(get_db)):
+def update_session_exercise(link_id: int, data: schemas.SessionExerciseUpdate, db: Session = Depends(get_user_db)):
     se = db.get(models.SessionExercise, link_id)
     if not se:
         raise HTTPException(404, "Ejercicio de sesión no encontrado")
@@ -743,7 +863,7 @@ def update_session_exercise(link_id: int, data: schemas.SessionExerciseUpdate, d
 
 
 @app.delete("/api/session-exercises/{link_id}", status_code=204)
-def remove_exercise_from_session(link_id: int, db: Session = Depends(get_db)):
+def remove_exercise_from_session(link_id: int, db: Session = Depends(get_user_db)):
     se = db.get(models.SessionExercise, link_id)
     if not se:
         raise HTTPException(404, "Ejercicio de sesión no encontrado")
@@ -754,7 +874,7 @@ def remove_exercise_from_session(link_id: int, db: Session = Depends(get_db)):
 
 # Series: registrar peso x reps
 @app.post("/api/session-exercises/{link_id}/sets", response_model=schemas.SetOut, status_code=201)
-def add_set(link_id: int, data: schemas.SetCreate, db: Session = Depends(get_db)):
+def add_set(link_id: int, data: schemas.SetCreate, db: Session = Depends(get_user_db)):
     se = db.get(models.SessionExercise, link_id)
     if not se:
         raise HTTPException(404, "Ejercicio de sesión no encontrado")
@@ -769,7 +889,7 @@ def add_set(link_id: int, data: schemas.SetCreate, db: Session = Depends(get_db)
 
 
 @app.delete("/api/sets/{set_id}", status_code=204)
-def delete_set(set_id: int, db: Session = Depends(get_db)):
+def delete_set(set_id: int, db: Session = Depends(get_user_db)):
     s = db.get(models.SetLog, set_id)
     if not s:
         raise HTTPException(404, "Serie no encontrada")
@@ -780,7 +900,7 @@ def delete_set(set_id: int, db: Session = Depends(get_db)):
 
 # ---------- Progress ----------
 @app.get("/api/progress/{exercise_id}", response_model=list[schemas.ProgressPoint])
-def exercise_progress(exercise_id: int, db: Session = Depends(get_db)):
+def exercise_progress(exercise_id: int, db: Session = Depends(get_user_db)):
     """Evolución por ejercicio: peso máximo, 1RM estimado (Epley) y volumen por sesión."""
     if not db.get(models.Exercise, exercise_id):
         raise HTTPException(404, "Ejercicio no encontrado")
@@ -814,7 +934,7 @@ def exercise_progress(exercise_id: int, db: Session = Depends(get_db)):
 
 
 @app.get("/api/last/{exercise_id}")
-def last_time_exercise(exercise_id: int, db: Session = Depends(get_db)):
+def last_time_exercise(exercise_id: int, db: Session = Depends(get_user_db)):
     """Última vez que hiciste un ejercicio: para consultar rápido qué hiciste."""
     se = (
         db.query(models.SessionExercise)

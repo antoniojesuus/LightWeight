@@ -1,17 +1,34 @@
 """Modelo de datos LightWeight (SQLAlchemy 2.0)."""
 from datetime import datetime
-from sqlalchemy import DateTime, Float, ForeignKey, Integer, String, Text, func
+from sqlalchemy import DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from .database import Base
+
+
+class User(Base):
+    __tablename__ = "users"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    email: Mapped[str] = mapped_column(String(255), unique=True, nullable=False)
+    password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
+
+
+class LoginSession(Base):
+    __tablename__ = "login_sessions"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
 
 
 class PbGroup(Base):
     """Custom grouping used only by the personal-bests widget."""
 
     __tablename__ = "pb_groups"
+    __table_args__ = (UniqueConstraint("user_id", "name", name="uq_pb_groups_user_name"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
-    name: Mapped[str] = mapped_column(String(50), unique=True, nullable=False)
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), index=True, nullable=True)
+    name: Mapped[str] = mapped_column(String(50), nullable=False)
     emoji: Mapped[str] = mapped_column(String(10), default="💪", nullable=False)
     display_order: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
 
@@ -24,6 +41,7 @@ class ExercisePbGroup(Base):
     exercise_id: Mapped[int] = mapped_column(
         ForeignKey("exercises.id", ondelete="CASCADE"), primary_key=True
     )
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), index=True, nullable=True)
     pb_group_id: Mapped[int] = mapped_column(
         ForeignKey("pb_groups.id", ondelete="CASCADE"), primary_key=True
     )
@@ -34,9 +52,11 @@ class Exercise(Base):
     """Catálogo de ejercicios (ej: Press banca, Sentadilla)."""
 
     __tablename__ = "exercises"
+    __table_args__ = (UniqueConstraint("user_id", "name", name="uq_exercises_user_name"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
-    name: Mapped[str] = mapped_column(String(100), unique=True, index=True, nullable=False)
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), index=True, nullable=True)
+    name: Mapped[str] = mapped_column(String(100), index=True, nullable=False)
     muscle_group: Mapped[str] = mapped_column(String(50), default="", nullable=False)
     notes: Mapped[str] = mapped_column(Text, default="", nullable=False)
     current_weight: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
@@ -56,6 +76,7 @@ class Routine(Base):
     __tablename__ = "routines"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), index=True, nullable=True)
     name: Mapped[str] = mapped_column(String(100), nullable=False)
     description: Mapped[str] = mapped_column(Text, default="", nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
@@ -72,6 +93,7 @@ class RoutineExercise(Base):
     __tablename__ = "routine_exercises"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), index=True, nullable=True)
     routine_id: Mapped[int] = mapped_column(ForeignKey("routines.id", ondelete="CASCADE"))
     exercise_id: Mapped[int] = mapped_column(ForeignKey("exercises.id", ondelete="CASCADE"))
     position: Mapped[int] = mapped_column(Integer, default=0)
@@ -90,6 +112,7 @@ class WorkoutSession(Base):
     __tablename__ = "workout_sessions"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), index=True, nullable=True)
     routine_id: Mapped[int | None] = mapped_column(
         ForeignKey("routines.id", ondelete="SET NULL"), nullable=True
     )
@@ -109,6 +132,7 @@ class SessionExercise(Base):
     __tablename__ = "session_exercises"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), index=True, nullable=True)
     session_id: Mapped[int] = mapped_column(ForeignKey("workout_sessions.id", ondelete="CASCADE"))
     exercise_id: Mapped[int] = mapped_column(ForeignKey("exercises.id", ondelete="CASCADE"))
     position: Mapped[int] = mapped_column(Integer, default=0)
@@ -127,6 +151,7 @@ class SetLog(Base):
     __tablename__ = "set_logs"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), index=True, nullable=True)
     session_exercise_id: Mapped[int] = mapped_column(
         ForeignKey("session_exercises.id", ondelete="CASCADE"), index=True
     )

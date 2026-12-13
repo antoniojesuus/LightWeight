@@ -22,6 +22,8 @@ function haptic(pattern: number | number[] = 10) { try { navigator.vibrate?.(pat
 function routeFromHash(): Route { const value = window.location.hash.slice(2) as Route; return routes.some((route) => route.id === value) ? value : "entrenar"; }
 
 export function App() {
+  const [account, setAccount] = useState<{ id: number; email: string } | null | undefined>(undefined);
+  const accountRef = useRef<number | null>(null);
   const [route, setRoute] = useState<Route>(routeFromHash);
   const [exercises, setExercises] = useState<Exercise[]>([]);
   const [pbGroups, setPbGroups] = useState<PbGroup[]>([]);
@@ -39,14 +41,25 @@ export function App() {
     window.setTimeout(() => setToast(null), 3500);
   }, []);
   const reload = useCallback(async () => {
+    const requestUserId = accountRef.current;
     try {
       const [nextExercises, nextPbGroups, nextRoutines, nextSessions] = await Promise.all([api.exercises(), api.pbGroups(), api.routines(), api.sessions()]);
+      if (requestUserId !== accountRef.current) return;
       setExercises(nextExercises); setPbGroups(nextPbGroups); setRoutines(nextRoutines); setSessions(nextSessions); setOnline(true);
       setSelectedRoutineId((current) => current && nextRoutines.some((routine) => routine.id === current) ? current : nextRoutines[0]?.id ?? null);
     } catch (error) { setOnline(false); notify(error instanceof Error ? error.message : "No se pudo conectar con la API", "error"); }
     finally { setLoading(false); }
   }, [notify]);
-  useEffect(() => { void reload(); }, [reload]);
+  useEffect(() => {
+    if ("caches" in window) void caches.delete("lightweight-api");
+    void api.me().then((user) => { accountRef.current = user.id; setAccount(user); }).catch(() => setAccount(null));
+  }, []);
+  useEffect(() => {
+    const unauthorized = () => { accountRef.current = null; setAccount(null); setExercises([]); setPbGroups([]); setRoutines([]); setSessions([]); setActiveSession(null); };
+    window.addEventListener("lightweight:unauthorized", unauthorized);
+    return () => window.removeEventListener("lightweight:unauthorized", unauthorized);
+  }, []);
+  useEffect(() => { if (account) void reload(); }, [account, reload]);
   useEffect(() => {
     const onHashChange = () => setRoute(routeFromHash());
     window.addEventListener("hashchange", onHashChange);
@@ -99,10 +112,14 @@ export function App() {
     catch { setActiveSession(previous); notify("No se pudo eliminar la serie", "error"); }
   };
 
+  if (account === undefined) return <Loading />;
+  if (account === null) return <AuthScreen onAuthenticated={(user) => { accountRef.current = user.id; setLoading(true); setAccount(user); }} />;
+
   return <div className="app-shell">
     <Sidebar route={route} navigate={navigate} online={online} />
     <BottomNav route={route} navigate={navigate} />
     <main className="main-area">
+      <div className="account-bar"><span>{account.email}</span><button type="button" onClick={() => { accountRef.current = null; void api.logout().finally(() => { if ("caches" in window) void caches.delete("lightweight-api"); setAccount(null); setExercises([]); setPbGroups([]); setRoutines([]); setSessions([]); setActiveSession(null); }); }}>Sign out</button></div>
       <div className="page-content">
         {loading ? <Loading /> : route === "entrenar" ? <TrainView exercises={exercises} pbGroups={pbGroups} routines={routines} activeSession={activeSession} onStart={startSession} onUpdateExercisePR={updateExercisePR} onRefresh={reload} onSetActive={setActiveSession} onRefreshSession={refreshSession} onAddSet={addSet} onDeleteSet={deleteSet} notify={notify} ask={ask} /> : null}
         {!loading && route === "rutinas" ? <RoutinesView exercises={exercises} routines={routines} selected={selectedRoutine} onSelect={setSelectedRoutineId} onCreate={createRoutine} onUpdate={updateRoutine} onDelete={deleteRoutine} onCreateExercise={createExercise} onDeleteExercise={deleteExercise} onReload={reload} onStart={startSession} ask={ask} notify={notify} /> : null}
@@ -113,6 +130,31 @@ export function App() {
     {toast && <div className={`toast toast-${toast.kind}`}>{toast.kind === "success" ? <Check size={16} /> : <Activity size={16} />}{toast.text}</div>}
     {confirm && <ConfirmDialog confirm={confirm} close={() => setConfirm(null)} notify={notify} />}
   </div>;
+}
+
+function AuthScreen({ onAuthenticated }: { onAuthenticated: (user: { id: number; email: string }) => void }) {
+  const [registering, setRegistering] = useState(false);
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const submit = async (event: FormEvent) => {
+    event.preventDefault(); setBusy(true); setError("");
+    try { onAuthenticated(await (registering ? api.register(email, password) : api.login(email, password))); }
+    catch (cause) { setError(cause instanceof Error ? cause.message : "Unable to sign in"); }
+    finally { setBusy(false); }
+  };
+  return <main className="auth-page"><form className="auth-card" onSubmit={(event) => void submit(event)}>
+    <div className="brand"><div className="brand-icon"><Dumbbell size={18} /></div><div><strong>LIGHTWEIGHT</strong><span>YOUR WORKOUTS</span></div></div>
+    <h1>{registering ? "Create account" : "Sign in"}</h1>
+    <p>Your workouts are private to your account.</p>
+    <label>Email<input type="email" autoComplete="email" required value={email} onChange={(event) => setEmail(event.target.value)} /></label>
+    <label>Password<input type="password" autoComplete={registering ? "new-password" : "current-password"} required minLength={12} value={password} onChange={(event) => setPassword(event.target.value)} /></label>
+    {registering && <small>Use at least 12 characters.</small>}
+    {error && <div role="alert" className="auth-error">{error}</div>}
+    <button className="button primary" disabled={busy}>{busy ? "Please wait…" : registering ? "Create account" : "Sign in"}</button>
+    <button className="text-button" type="button" onClick={() => { setError(""); setRegistering(!registering); }}>{registering ? "Already have an account? Sign in" : "New here? Create account"}</button>
+  </form></main>;
 }
 
 function Sidebar({ route, navigate, online }: { route: Route; navigate: (route: Route) => void; online: boolean }) {

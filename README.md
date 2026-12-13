@@ -1,5 +1,40 @@
 # LightWeight 🏋️
 
+## Accounts and existing data
+
+Each person creates an account using **Create account** and signs in with their email and password. Records are stored on the server and separated by account. The same account can be used on a phone and a computer. Use HTTPS for a hosted deployment so passwords and session cookies are protected in transit.
+
+When upgrading an existing database, old records are kept but are hidden until the owner claims them. Back up the database first. Register the owner's account, then run this command **on the server that has the database**:
+
+```bash
+python -m backend.claim_legacy owner@example.com
+```
+
+Set `DATABASE_URL` or `LIGHTWEIGHT_DB_PATH` to the same value used by the app when running the command. Sign out and back in, or reload the page, to see the records. Run the claim once, before adding new records to that account.
+
+To run the account isolation tests:
+
+```bash
+pip install -r requirements-dev.txt
+python -m unittest backend.test_auth_isolation
+```
+
+## Free hosted deployment
+
+The repository includes `render.yaml` for a free Render web service. Create a Neon Postgres project first, then create a Render Blueprint from this repository. Enter the Neon connection string as `DATABASE_URL` when Render asks for it. The deployment refuses to start without this variable, because Render's local filesystem is temporary and would lose a SQLite database on restart.
+
+The free Render service sleeps after inactivity and can take about a minute to wake. Keep a database backup. Do not use Render's free Postgres for long-lived workout data; that database expires after 30 days.
+
+Old records on a Fly.io SQLite volume do not move automatically to Neon. Export the old SQLite database or obtain a backup before moving existing records. The `backend.claim_legacy` command only assigns old records **after they are in the new database**.
+
+If you recover the old SQLite file, import it into a new, empty Neon database **before creating an account**:
+
+```bash
+DATABASE_URL='postgresql://...' python -m backend.import_legacy_sqlite old-lightweight.db
+```
+
+Then register your account and run `python -m backend.claim_legacy owner@example.com` with the same `DATABASE_URL`. Keep the old SQLite file as a backup until the imported data is verified.
+
 App local de seguimiento de entrenamientos en el gimnasio.
 
 **Stack:** FastAPI + SQLAlchemy (SQLite local / PostgreSQL-Neon via `DATABASE_URL`) + React + TypeScript + Vite + Tailwind CSS + Chart.js.
