@@ -1,3 +1,4 @@
+# Despliegue de producción: Render construye Dockerfile y usa PostgreSQL (Neon).
 services:
   - type: web
     name: lightweight

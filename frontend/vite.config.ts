@@ -12,7 +12,7 @@ export default defineConfig({
       manifest: {
         name: "LightWeight — Seguimiento de entrenos",
         short_name: "LightWeight",
-        description: "App local de seguimiento de entrenamientos en el gimnasio.",
+        description: "Seguimiento de entrenamientos en el gimnasio.",
         theme_color: "#09090b",
         background_color: "#09090b",
         display: "standalone",

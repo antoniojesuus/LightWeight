@@ -7,7 +7,7 @@ from sqlalchemy.orm import declarative_base, sessionmaker
 raw_url = os.getenv("DATABASE_URL")
 
 if raw_url:
-    # Soporte para Render / Neon / Supabase URLs que usan 'postgres://' (SQLAlchemy 2.0 requiere 'postgresql://')
+    # Algunos proveedores usan 'postgres://'; SQLAlchemy requiere 'postgresql://'.
     if raw_url.startswith("postgres://"):
         raw_url = raw_url.replace("postgres://", "postgresql://", 1)
     DATABASE_URL = raw_url

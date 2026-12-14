@@ -27,8 +27,7 @@ WORKDIR /app
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
-    PORT=8000 \
-    LIGHTWEIGHT_DB_PATH=/data/lightweight.db
+    PORT=8000
 
 # Instalar dependencias de Python
 COPY requirements.txt ./
@@ -39,9 +38,6 @@ COPY backend ./backend
 
 # Copiar el frontend compilado desde la etapa 1
 COPY --from=frontend-builder /app/frontend/dist ./frontend/dist
-
-# Crear directorio para la base de datos persistente
-RUN mkdir -p /data
 
 EXPOSE 8000
 
