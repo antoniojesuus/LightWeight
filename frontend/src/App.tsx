@@ -1,7 +1,7 @@
 import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import {
   Activity, ArrowDown, ArrowUp, BarChart3, BookOpen, Check, ChevronDown, CirclePlus, ClipboardList,
-  Dumbbell, FileText, GripVertical, ListPlus, LoaderCircle, Menu, Pencil, Plus, Search, Settings, Trash2, X
+  Dumbbell, FileText, GripVertical, ListPlus, LoaderCircle, Menu, Moon, Pencil, Plus, Search, Settings, Sun, Trash2, X
 } from "lucide-react";
 import { api } from "./api";
 import { filterProgress, formatDate, formatKg, epley1RM } from "./lib";
@@ -22,6 +22,16 @@ function haptic(pattern: number | number[] = 10) { try { navigator.vibrate?.(pat
 function routeFromHash(): Route { const value = window.location.hash.slice(2) as Route; return routes.some((route) => route.id === value) ? value : "entrenar"; }
 
 export function App() {
+  const [theme, setTheme] = useState<"dark" | "light">(() => {
+    try { return window.localStorage.getItem("lightweight-theme") === "light" ? "light" : "dark"; }
+    catch { return "dark"; }
+  });
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    document.querySelector('meta[name="theme-color"]')?.setAttribute("content", theme === "light" ? "#f8f7fc" : "#09090b");
+    try { window.localStorage.setItem("lightweight-theme", theme); } catch { /* storage may be unavailable */ }
+  }, [theme]);
+  const toggleTheme = () => setTheme((current) => current === "dark" ? "light" : "dark");
   const [account, setAccount] = useState<{ id: number; email: string } | null | undefined>(undefined);
   const accountRef = useRef<number | null>(null);
   const [route, setRoute] = useState<Route>(routeFromHash);
@@ -113,18 +123,18 @@ export function App() {
   };
 
   if (account === undefined) return <Loading />;
-  if (account === null) return <AuthScreen onAuthenticated={(user) => { accountRef.current = user.id; setLoading(true); setAccount(user); }} />;
+  if (account === null) return <AuthScreen theme={theme} toggleTheme={toggleTheme} onAuthenticated={(user) => { accountRef.current = user.id; setLoading(true); setAccount(user); }} />;
 
   return <div className="app-shell">
     <Sidebar route={route} navigate={navigate} online={online} />
     <BottomNav route={route} navigate={navigate} />
     <main className="main-area">
-      <div className="account-bar"><span>{account.email}</span><button type="button" onClick={() => { accountRef.current = null; void api.logout().finally(() => { if ("caches" in window) void caches.delete("lightweight-api"); setAccount(null); setExercises([]); setPbGroups([]); setRoutines([]); setSessions([]); setActiveSession(null); }); }}>Sign out</button></div>
+      <div className="account-bar"><span>{account.email}</span><ThemeToggle theme={theme} onToggle={toggleTheme} /><button type="button" onClick={() => { accountRef.current = null; void api.logout().finally(() => { if ("caches" in window) void caches.delete("lightweight-api"); setAccount(null); setExercises([]); setPbGroups([]); setRoutines([]); setSessions([]); setActiveSession(null); }); }}>Sign out</button></div>
       <div className="page-content">
         {loading ? <Loading /> : route === "entrenar" ? <TrainView exercises={exercises} pbGroups={pbGroups} routines={routines} activeSession={activeSession} onStart={startSession} onUpdateExercisePR={updateExercisePR} onRefresh={reload} onSetActive={setActiveSession} onRefreshSession={refreshSession} onAddSet={addSet} onDeleteSet={deleteSet} notify={notify} ask={ask} /> : null}
         {!loading && route === "rutinas" ? <RoutinesView exercises={exercises} routines={routines} selected={selectedRoutine} onSelect={setSelectedRoutineId} onCreate={createRoutine} onUpdate={updateRoutine} onDelete={deleteRoutine} onCreateExercise={createExercise} onDeleteExercise={deleteExercise} onReload={reload} onStart={startSession} ask={ask} notify={notify} /> : null}
         {!loading && route === "historial" ? <HistoryView sessions={sessions} routines={routines} onReload={reload} ask={ask} /> : null}
-        {!loading && route === "progreso" ? <ProgressView exercises={exercises} /> : null}
+        {!loading && route === "progreso" ? <ProgressView exercises={exercises} theme={theme} /> : null}
       </div>
     </main>
     {toast && <div className={`toast toast-${toast.kind}`}>{toast.kind === "success" ? <Check size={16} /> : <Activity size={16} />}{toast.text}</div>}
@@ -132,7 +142,15 @@ export function App() {
   </div>;
 }
 
-function AuthScreen({ onAuthenticated }: { onAuthenticated: (user: { id: number; email: string }) => void }) {
+function ThemeToggle({ theme, onToggle }: { theme: "dark" | "light"; onToggle: () => void }) {
+  const next = theme === "dark" ? "claro" : "oscuro";
+  return <button className="theme-toggle" type="button" onClick={onToggle} aria-label={`Cambiar a modo ${next}`} title={`Cambiar a modo ${next}`}>
+    {theme === "dark" ? <Sun size={16} aria-hidden="true" /> : <Moon size={16} aria-hidden="true" />}
+    <span>Modo {next}</span>
+  </button>;
+}
+
+function AuthScreen({ onAuthenticated, theme, toggleTheme }: { onAuthenticated: (user: { id: number; email: string }) => void; theme: "dark" | "light"; toggleTheme: () => void }) {
   const [registering, setRegistering] = useState(false);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -144,7 +162,7 @@ function AuthScreen({ onAuthenticated }: { onAuthenticated: (user: { id: number;
     catch (cause) { setError(cause instanceof Error ? cause.message : "Unable to sign in"); }
     finally { setBusy(false); }
   };
-  return <main className="auth-page"><form className="auth-card" onSubmit={(event) => void submit(event)}>
+  return <main className="auth-page"><div className="auth-theme"><ThemeToggle theme={theme} onToggle={toggleTheme} /></div><form className="auth-card" onSubmit={(event) => void submit(event)}>
     <div className="brand"><div className="brand-icon"><Dumbbell size={18} /></div><div><strong>LIGHTWEIGHT</strong><span>YOUR WORKOUTS</span></div></div>
     <h1>{registering ? "Create account" : "Sign in"}</h1>
     <p>Your workouts are private to your account.</p>
@@ -816,7 +834,7 @@ function HistoryView({ sessions, routines, onReload, ask }: { sessions: WorkoutS
   </PageTitle>;
 }
 
-function ProgressView({ exercises }: { exercises: Exercise[] }) {
+function ProgressView({ exercises, theme }: { exercises: Exercise[]; theme: "dark" | "light" }) {
   const [exerciseId, setExerciseId] = useState(""); const [window, setWindow] = useState("3"); const [points, setPoints] = useState<ProgressPoint[]>([]); const [last, setLast] = useState<LastExercise | null>(null); const [loading, setLoading] = useState(false);
   useEffect(() => { if (!exerciseId && exercises[0]) setExerciseId(String(exercises[0].id)); }, [exerciseId, exercises]);
   useEffect(() => { if (!exerciseId) return; setLoading(true); Promise.all([api.progress(Number(exerciseId)), api.last(Number(exerciseId))]).then(([nextPoints, nextLast]) => { setPoints(nextPoints); setLast(nextLast); }).finally(() => setLoading(false)); }, [exerciseId]);
@@ -824,7 +842,7 @@ function ProgressView({ exercises }: { exercises: Exercise[] }) {
   return <PageTitle eyebrow="MÓDULO DE TELEMETRÍA" title="Análisis y evolución de fuerza" description="Progreso real por ejercicio usando tus sesiones guardadas." actions={null}>
     <section className="progress-controls"><label>Ejercicio de referencia<select value={exerciseId} onChange={(event) => setExerciseId(event.target.value)}>{exercises.map((exercise) => <option key={exercise.id} value={exercise.id}>{exercise.name}</option>)}</select></label><div><span>Ventana temporal</span><div className="period-tabs">{[["1", "1M"], ["3", "3M"], ["6", "6M"], ["12", "1A"], ["all", "HISTÓRICO"]].map(([value, label]) => <button className={window === value ? "selected" : ""} key={value} onClick={() => setWindow(value)}>{label}</button>)}</div></div></section>
     <div className="metric-grid"><MetricCard label="1RM ESTIMADO ACTUAL" value={latest ? `${formatKg(latest.best_1rm)} kg` : "—"} icon={Activity} detail="Fórmula Epley" /><MetricCard label="CARGA MÁXIMA REAL" value={max ? `${formatKg(max)} kg` : "—"} icon={Dumbbell} detail={latest ? `${latest.total_reps} reps en la última sesión` : undefined} /><MetricCard label="VOLUMEN MEDIO / SESIÓN" value={scoped.length ? `${formatKg(averageVolume)} kg` : "—"} icon={BarChart3} detail={`${scoped.length} sesiones en el periodo`} /><MetricCard label="ÚLTIMO REGISTRO" value={last?.found ? `${last.sets.length} series` : "—"} icon={ClipboardList} detail={last?.found ? last.sets.map((set) => `${formatKg(set.weight)}×${set.reps}`).join(" · ") : "Sin registros"} /></div>
-    {loading ? <Loading /> : <ProgressCharts points={scoped} />}
+    {loading ? <Loading /> : <ProgressCharts points={scoped} theme={theme} />}
   </PageTitle>;
 }
 

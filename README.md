@@ -102,5 +102,6 @@ Para los tests de Python, instala primero `requirements-dev.txt`. El build compi
 - **Rutinas:** ejercicios con objetivos de series, repeticiones y peso.
 - **Historial:** sesiones anteriores con volumen y detalle.
 - **Progreso:** gráficos de peso máximo, 1RM estimado y volumen.
+- **Apariencia:** el botón «Modo claro/oscuro» está en la pantalla de acceso y en la barra superior. La elección se guarda en el navegador de cada dispositivo.
 
 Las rutas de la API están documentadas en `/docs` cuando el servidor está en marcha.

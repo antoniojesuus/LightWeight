@@ -4,6 +4,14 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="theme-color" content="#09090b" />
+    <script>
+      try {
+        if (localStorage.getItem("lightweight-theme") === "light") {
+          document.documentElement.dataset.theme = "light";
+          document.querySelector('meta[name="theme-color"]').content = "#f8f7fc";
+        }
+      } catch { /* local storage can be disabled */ }
+    </script>
     <link rel="icon" href="/icons/obsidian-mark.svg" type="image/svg+xml" />
     <title>LightWeight — Seguimiento de entrenos</title>
   </head>

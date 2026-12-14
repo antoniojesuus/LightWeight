@@ -8,27 +8,29 @@ import { formatKg } from "./lib";
 
 Chart.register(BarController, BarElement, CategoryScale, Filler, Legend, LineController, LineElement, LinearScale, PointElement, Tooltip);
 
-export function ProgressCharts({ points }: { points: ProgressPoint[] }) {
+export function ProgressCharts({ points, theme }: { points: ProgressPoint[]; theme: "dark" | "light" }) {
   const strengthCanvas = useRef<HTMLCanvasElement>(null);
   const volumeCanvas = useRef<HTMLCanvasElement>(null);
 
   useEffect(() => {
     if (!strengthCanvas.current || !volumeCanvas.current) return;
     const labels = points.map((point) => new Intl.DateTimeFormat("es-ES", { day: "2-digit", month: "short" }).format(new Date(point.date)));
+    const muted = theme === "light" ? "#52536a" : "#a1a1aa";
+    const grid = theme === "light" ? "#e5e2ed" : "#202027";
     const baseOptions = {
       responsive: true,
       maintainAspectRatio: false,
-      plugins: { legend: { labels: { color: "#a1a1aa", boxWidth: 10, font: { family: "Geist Mono" } } } },
+      plugins: { legend: { labels: { color: muted, boxWidth: 10, font: { family: "Geist Mono" } } } },
       scales: {
-        x: { ticks: { color: "#71717a", font: { family: "Geist Mono", size: 10 } }, grid: { color: "#202027" } },
-        y: { ticks: { color: "#71717a", font: { family: "Geist Mono", size: 10 } }, grid: { color: "#202027" }, beginAtZero: true }
+        x: { ticks: { color: muted, font: { family: "Geist Mono", size: 10 } }, grid: { color: grid } },
+        y: { ticks: { color: muted, font: { family: "Geist Mono", size: 10 } }, grid: { color: grid }, beginAtZero: true }
       }
     };
     const strength = new Chart(strengthCanvas.current, {
       type: "line",
       data: { labels, datasets: [
-        { label: "1RM Epley", data: points.map((point) => point.best_1rm), borderColor: "#a78bfa", backgroundColor: "rgba(167,139,250,.14)", fill: true, pointBackgroundColor: "#c4b5fd", tension: .34 },
-        { label: "Carga máxima", data: points.map((point) => point.max_weight), borderColor: "#38bdf8", borderDash: [5, 5], pointRadius: 3, tension: .34 }
+        { label: "1RM Epley", data: points.map((point) => point.best_1rm), borderColor: theme === "light" ? "#6d28d9" : "#a78bfa", backgroundColor: "rgba(167,139,250,.14)", fill: true, pointBackgroundColor: theme === "light" ? "#7c3aed" : "#c4b5fd", tension: .34 },
+        { label: "Carga máxima", data: points.map((point) => point.max_weight), borderColor: theme === "light" ? "#0369a1" : "#38bdf8", borderDash: [5, 5], pointRadius: 3, tension: .34 }
       ] }, options: baseOptions
     });
     const volume = new Chart(volumeCanvas.current, {
@@ -37,7 +39,7 @@ export function ProgressCharts({ points }: { points: ProgressPoint[] }) {
       options: baseOptions
     });
     return () => { strength.destroy(); volume.destroy(); };
-  }, [points]);
+  }, [points, theme]);
 
   if (!points.length) return <div className="empty-state">No hay sesiones registradas para este ejercicio en este periodo.</div>;
   const latest = points.at(-1)!;
